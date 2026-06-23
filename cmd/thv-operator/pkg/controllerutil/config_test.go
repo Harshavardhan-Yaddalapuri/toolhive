@@ -4,13 +4,19 @@
 package controllerutil
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	mcpv1alpha1 "github.com/stacklok/toolhive/cmd/thv-operator/api/v1alpha1"
 	mcpv1beta1 "github.com/stacklok/toolhive/cmd/thv-operator/api/v1beta1"
 	"github.com/stacklok/toolhive/cmd/thv-operator/api/v1beta1/v1beta1test"
 	"github.com/stacklok/toolhive/cmd/thv-operator/internal/testutil"
@@ -384,6 +390,154 @@ func TestFindWorkloadRefsFromMCPServers(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Empty(t, refs)
+	})
+}
+
+func TestFindStaleConfigRefs(t *testing.T) {
+	t.Parallel()
+
+	scheme := testutil.NewScheme(t)
+
+	oidcConfig := func(name, namespace string, refs ...mcpv1beta1.WorkloadReference) *mcpv1beta1.MCPOIDCConfig {
+		return &mcpv1beta1.MCPOIDCConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Status:     mcpv1beta1.MCPOIDCConfigStatus{ReferencingWorkloads: refs},
+		}
+	}
+
+	serverRef := func(name string) mcpv1beta1.WorkloadReference {
+		return mcpv1beta1.WorkloadReference{Kind: mcpv1beta1.WorkloadKindMCPServer, Name: name}
+	}
+
+	requestNames := func(reqs []reconcile.Request) []string {
+		names := make([]string, len(reqs))
+		for i, r := range reqs {
+			names[i] = r.Name
+		}
+		return names
+	}
+
+	t.Run("enqueues configs that still list the workload", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			oidcConfig("cfg-a", "default", serverRef("server1")),
+			oidcConfig("cfg-b", "default", serverRef("server1")),
+			oidcConfig("cfg-c", "default", serverRef("other-server")),
+		).Build()
+
+		reqs := FindStaleConfigRefs(ctx, fakeClient, &mcpv1beta1.MCPOIDCConfigList{},
+			"default", mcpv1beta1.WorkloadKindMCPServer, "server1",
+			map[types.NamespacedName]struct{}{})
+
+		names := requestNames(reqs)
+		assert.ElementsMatch(t, []string{"cfg-a", "cfg-b"}, names,
+			"only configs referencing server1 should be enqueued")
+	})
+
+	t.Run("skips configs already in seen", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			oidcConfig("cfg-a", "default", serverRef("server1")),
+			oidcConfig("cfg-b", "default", serverRef("server1")),
+		).Build()
+
+		seen := map[types.NamespacedName]struct{}{
+			{Name: "cfg-a", Namespace: "default"}: {},
+		}
+		reqs := FindStaleConfigRefs(ctx, fakeClient, &mcpv1beta1.MCPOIDCConfigList{},
+			"default", mcpv1beta1.WorkloadKindMCPServer, "server1", seen)
+
+		assert.Equal(t, []string{"cfg-b"}, requestNames(reqs),
+			"the config already in seen must not be returned again")
+	})
+
+	t.Run("filters by workload kind and name", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			// Right name, wrong kind.
+			oidcConfig("wrong-kind", "default",
+				mcpv1beta1.WorkloadReference{Kind: mcpv1beta1.WorkloadKindVirtualMCPServer, Name: "server1"}),
+			// Right kind, wrong name.
+			oidcConfig("wrong-name", "default", serverRef("server2")),
+			// Exact match.
+			oidcConfig("match", "default", serverRef("server1")),
+		).Build()
+
+		reqs := FindStaleConfigRefs(ctx, fakeClient, &mcpv1beta1.MCPOIDCConfigList{},
+			"default", mcpv1beta1.WorkloadKindMCPServer, "server1",
+			map[types.NamespacedName]struct{}{})
+
+		assert.Equal(t, []string{"match"}, requestNames(reqs),
+			"only an exact kind+name match should be enqueued")
+	})
+
+	t.Run("is scoped to the namespace", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			oidcConfig("here", "ns1", serverRef("server1")),
+			oidcConfig("there", "ns2", serverRef("server1")),
+		).Build()
+
+		reqs := FindStaleConfigRefs(ctx, fakeClient, &mcpv1beta1.MCPOIDCConfigList{},
+			"ns1", mcpv1beta1.WorkloadKindMCPServer, "server1",
+			map[types.NamespacedName]struct{}{})
+
+		require.Len(t, reqs, 1)
+		assert.Equal(t, "here", reqs[0].Name)
+		assert.Equal(t, "ns1", reqs[0].Namespace)
+	})
+
+	t.Run("returns nil on list error", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		// A List failure must drop the stale-ref tail (return nil) rather than
+		// propagate — callers append the result, so nil is a no-op that leaves
+		// the already-enqueued current ref intact.
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(_ context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+					return assert.AnError
+				},
+			}).Build()
+
+		reqs := FindStaleConfigRefs(ctx, fakeClient, &mcpv1beta1.MCPOIDCConfigList{},
+			"default", mcpv1beta1.WorkloadKindMCPServer, "server1",
+			map[types.NamespacedName]struct{}{})
+
+		assert.Nil(t, reqs, "a List error must yield nil so the caller's append is a no-op")
+	})
+
+	t.Run("works across API versions (v1alpha1 webhook list)", func(t *testing.T) {
+		t.Parallel()
+		ctx := t.Context()
+
+		// MCPWebhookConfig is a v1alpha1 type whose status still records
+		// v1beta1 WorkloadReferences — the helper must handle it via the
+		// GetReferencingWorkloads getter on the v1alpha1 type.
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			&mcpv1alpha1.MCPWebhookConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "hook", Namespace: "default"},
+				Status: mcpv1beta1.MCPWebhookConfigStatus{
+					ReferencingWorkloads: []mcpv1beta1.WorkloadReference{serverRef("server1")},
+				},
+			},
+		).Build()
+
+		reqs := FindStaleConfigRefs(ctx, fakeClient, &mcpv1alpha1.MCPWebhookConfigList{},
+			"default", mcpv1beta1.WorkloadKindMCPServer, "server1",
+			map[types.NamespacedName]struct{}{})
+
+		require.Len(t, reqs, 1)
+		assert.Equal(t, "hook", reqs[0].Name)
 	})
 }
 

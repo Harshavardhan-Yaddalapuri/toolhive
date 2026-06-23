@@ -626,23 +626,9 @@ func (r *MCPExternalAuthConfigReconciler) mapMCPServerToExternalAuthConfig(
 
 	// Also enqueue any MCPExternalAuthConfig that still lists this server in
 	// ReferencingWorkloads — handles ref-removal and server-deletion cases.
-	extAuthConfigList := &mcpv1beta1.MCPExternalAuthConfigList{}
-	if err := r.List(ctx, extAuthConfigList, client.InNamespace(server.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPExternalAuthConfigs for MCPServer watch")
-		return requests
-	}
-	for _, cfg := range extAuthConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindMCPServer && ref.Name == server.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPExternalAuthConfigList{}, server.Namespace,
+		mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
 
 	return requests
 }
@@ -685,23 +671,9 @@ func (r *MCPExternalAuthConfigReconciler) mapMCPRemoteProxyToExternalAuthConfig(
 
 	// Also enqueue any MCPExternalAuthConfig that still lists this proxy in
 	// ReferencingWorkloads — handles ref-removal and proxy-deletion cases.
-	extAuthConfigList := &mcpv1beta1.MCPExternalAuthConfigList{}
-	if err := r.List(ctx, extAuthConfigList, client.InNamespace(proxy.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPExternalAuthConfigs for MCPRemoteProxy watch")
-		return requests
-	}
-	for _, cfg := range extAuthConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindMCPRemoteProxy && ref.Name == proxy.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPExternalAuthConfigList{}, proxy.Namespace,
+		mcpv1beta1.WorkloadKindMCPRemoteProxy, proxy.Name, seen)...)
 
 	return requests
 }

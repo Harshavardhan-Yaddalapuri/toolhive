@@ -348,23 +348,9 @@ func (r *MCPOIDCConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 			// Also enqueue any MCPOIDCConfig that still lists this server in
 			// ReferencingWorkloads — handles ref-removal and server-deletion cases.
-			oidcConfigList := &mcpv1beta1.MCPOIDCConfigList{}
-			if err := r.List(ctx, oidcConfigList, client.InNamespace(server.Namespace)); err != nil {
-				log.FromContext(ctx).Error(err, "Failed to list MCPOIDCConfigs for MCPServer watch")
-				return requests
-			}
-			for _, cfg := range oidcConfigList.Items {
-				nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-				if _, already := seen[nn]; already {
-					continue
-				}
-				for _, ref := range cfg.Status.ReferencingWorkloads {
-					if ref.Kind == mcpv1beta1.WorkloadKindMCPServer && ref.Name == server.Name {
-						requests = append(requests, reconcile.Request{NamespacedName: nn})
-						break
-					}
-				}
-			}
+			requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+				&mcpv1beta1.MCPOIDCConfigList{}, server.Namespace,
+				mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
 
 			return requests
 		},
@@ -410,23 +396,9 @@ func (r *MCPOIDCConfigReconciler) mapVirtualMCPServerToOIDCConfig(
 
 	// Also enqueue any MCPOIDCConfig that still lists this VirtualMCPServer in
 	// ReferencingWorkloads — handles ref-removal and deletion cases.
-	oidcConfigList := &mcpv1beta1.MCPOIDCConfigList{}
-	if err := r.List(ctx, oidcConfigList, client.InNamespace(vmcp.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPOIDCConfigs for VirtualMCPServer watch")
-		return requests
-	}
-	for _, cfg := range oidcConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindVirtualMCPServer && ref.Name == vmcp.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPOIDCConfigList{}, vmcp.Namespace,
+		mcpv1beta1.WorkloadKindVirtualMCPServer, vmcp.Name, seen)...)
 
 	return requests
 }
@@ -457,23 +429,9 @@ func (r *MCPOIDCConfigReconciler) mapMCPRemoteProxyToOIDCConfig(
 
 	// Also enqueue any MCPOIDCConfig that still lists this MCPRemoteProxy in
 	// ReferencingWorkloads — handles ref-removal and deletion cases.
-	oidcConfigList := &mcpv1beta1.MCPOIDCConfigList{}
-	if err := r.List(ctx, oidcConfigList, client.InNamespace(proxy.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPOIDCConfigs for MCPRemoteProxy watch")
-		return requests
-	}
-	for _, cfg := range oidcConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindMCPRemoteProxy && ref.Name == proxy.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPOIDCConfigList{}, proxy.Namespace,
+		mcpv1beta1.WorkloadKindMCPRemoteProxy, proxy.Name, seen)...)
 
 	return requests
 }

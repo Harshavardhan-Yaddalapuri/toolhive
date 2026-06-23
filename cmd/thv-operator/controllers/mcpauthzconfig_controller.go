@@ -390,7 +390,9 @@ func (r *MCPAuthzConfigReconciler) mapMCPServerToAuthzConfig(
 
 	// Also enqueue any MCPAuthzConfig that still lists this server in
 	// ReferencingWorkloads — handles ref-removal and server-deletion cases.
-	requests = append(requests, r.findStaleRefs(ctx, server.Namespace, mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPAuthzConfigList{}, server.Namespace,
+		mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
 
 	return requests
 }
@@ -413,7 +415,9 @@ func (r *MCPAuthzConfigReconciler) mapVirtualMCPServerToAuthzConfig(
 		requests = append(requests, reconcile.Request{NamespacedName: nn})
 	}
 
-	requests = append(requests, r.findStaleRefs(ctx, vmcp.Namespace, mcpv1beta1.WorkloadKindVirtualMCPServer, vmcp.Name, seen)...)
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPAuthzConfigList{}, vmcp.Namespace,
+		mcpv1beta1.WorkloadKindVirtualMCPServer, vmcp.Name, seen)...)
 
 	return requests
 }
@@ -436,38 +440,9 @@ func (r *MCPAuthzConfigReconciler) mapMCPRemoteProxyToAuthzConfig(
 		requests = append(requests, reconcile.Request{NamespacedName: nn})
 	}
 
-	requests = append(requests, r.findStaleRefs(ctx, proxy.Namespace, mcpv1beta1.WorkloadKindMCPRemoteProxy, proxy.Name, seen)...)
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPAuthzConfigList{}, proxy.Namespace,
+		mcpv1beta1.WorkloadKindMCPRemoteProxy, proxy.Name, seen)...)
 
-	return requests
-}
-
-// findStaleRefs finds MCPAuthzConfig resources that still list a workload in their
-// ReferencingWorkloads status but are not in the seen set. This handles ref-removal
-// and workload-deletion cases.
-func (r *MCPAuthzConfigReconciler) findStaleRefs(
-	ctx context.Context,
-	namespace, workloadKind, workloadName string,
-	seen map[types.NamespacedName]struct{},
-) []reconcile.Request {
-	authzConfigList := &mcpv1beta1.MCPAuthzConfigList{}
-	if err := r.List(ctx, authzConfigList, client.InNamespace(namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPAuthzConfigs for workload watch",
-			"workloadKind", workloadKind, "workloadName", workloadName)
-		return nil
-	}
-
-	var requests []reconcile.Request
-	for _, cfg := range authzConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == workloadKind && ref.Name == workloadName {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
 	return requests
 }

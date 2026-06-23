@@ -286,23 +286,9 @@ func (r *ToolConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 			// Also enqueue any MCPToolConfig that still lists this server in
 			// ReferencingWorkloads — handles ref-removal and server-deletion cases.
-			toolConfigList := &mcpv1beta1.MCPToolConfigList{}
-			if err := r.List(ctx, toolConfigList, client.InNamespace(server.Namespace)); err != nil {
-				log.FromContext(ctx).Error(err, "Failed to list MCPToolConfigs for MCPServer watch")
-				return requests
-			}
-			for _, cfg := range toolConfigList.Items {
-				nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-				if _, already := seen[nn]; already {
-					continue
-				}
-				for _, ref := range cfg.Status.ReferencingWorkloads {
-					if ref.Kind == mcpv1beta1.WorkloadKindMCPServer && ref.Name == server.Name {
-						requests = append(requests, reconcile.Request{NamespacedName: nn})
-						break
-					}
-				}
-			}
+			requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+				&mcpv1beta1.MCPToolConfigList{}, server.Namespace,
+				mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
 
 			return requests
 		},

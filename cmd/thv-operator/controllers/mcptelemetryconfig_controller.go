@@ -169,23 +169,9 @@ func (r *MCPTelemetryConfigReconciler) SetupWithManager(mgr ctrl.Manager) error 
 
 			// Also enqueue any MCPTelemetryConfig that still lists this server in
 			// ReferencingWorkloads — handles ref-removal and server-deletion cases.
-			telemetryConfigList := &mcpv1beta1.MCPTelemetryConfigList{}
-			if err := r.List(ctx, telemetryConfigList, client.InNamespace(server.Namespace)); err != nil {
-				log.FromContext(ctx).Error(err, "Failed to list MCPTelemetryConfigs for MCPServer watch")
-				return requests
-			}
-			for _, cfg := range telemetryConfigList.Items {
-				nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-				if _, already := seen[nn]; already {
-					continue
-				}
-				for _, ref := range cfg.Status.ReferencingWorkloads {
-					if ref.Kind == mcpv1beta1.WorkloadKindMCPServer && ref.Name == server.Name {
-						requests = append(requests, reconcile.Request{NamespacedName: nn})
-						break
-					}
-				}
-			}
+			requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+				&mcpv1beta1.MCPTelemetryConfigList{}, server.Namespace,
+				mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
 
 			return requests
 		},
@@ -230,23 +216,9 @@ func (r *MCPTelemetryConfigReconciler) mapMCPRemoteProxyToTelemetryConfig(
 
 	// Also enqueue any MCPTelemetryConfig that still lists this proxy in
 	// ReferencingWorkloads — handles ref-removal and proxy-deletion cases.
-	telemetryConfigList := &mcpv1beta1.MCPTelemetryConfigList{}
-	if err := r.List(ctx, telemetryConfigList, client.InNamespace(proxy.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPTelemetryConfigs for MCPRemoteProxy watch")
-		return requests
-	}
-	for _, cfg := range telemetryConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindMCPRemoteProxy && ref.Name == proxy.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPTelemetryConfigList{}, proxy.Namespace,
+		mcpv1beta1.WorkloadKindMCPRemoteProxy, proxy.Name, seen)...)
 
 	return requests
 }
@@ -276,23 +248,9 @@ func (r *MCPTelemetryConfigReconciler) mapVirtualMCPServerToTelemetryConfig(
 
 	// Also enqueue any MCPTelemetryConfig that still lists this VirtualMCPServer in
 	// ReferencingWorkloads — handles ref-removal and server-deletion cases.
-	telemetryConfigList := &mcpv1beta1.MCPTelemetryConfigList{}
-	if err := r.List(ctx, telemetryConfigList, client.InNamespace(vmcp.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPTelemetryConfigs for VirtualMCPServer watch")
-		return requests
-	}
-	for _, cfg := range telemetryConfigList.Items {
-		nn := types.NamespacedName{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindVirtualMCPServer && ref.Name == vmcp.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1beta1.MCPTelemetryConfigList{}, vmcp.Namespace,
+		mcpv1beta1.WorkloadKindVirtualMCPServer, vmcp.Name, seen)...)
 
 	return requests
 }

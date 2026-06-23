@@ -350,23 +350,11 @@ func (r *MCPWebhookConfigReconciler) mapMCPServerToWebhookConfig(
 		requests = append(requests, reconcile.Request{NamespacedName: nn})
 	}
 
-	webhookConfigList := &mcpv1alpha1.MCPWebhookConfigList{}
-	if err := r.List(ctx, webhookConfigList, client.InNamespace(server.Namespace)); err != nil {
-		log.FromContext(ctx).Error(err, "Failed to list MCPWebhookConfigs for MCPServer watch")
-		return requests
-	}
-	for _, cfg := range webhookConfigList.Items {
-		nn := client.ObjectKey{Name: cfg.Name, Namespace: cfg.Namespace}
-		if _, already := seen[nn]; already {
-			continue
-		}
-		for _, ref := range cfg.Status.ReferencingWorkloads {
-			if ref.Kind == mcpv1beta1.WorkloadKindMCPServer && ref.Name == server.Name {
-				requests = append(requests, reconcile.Request{NamespacedName: nn})
-				break
-			}
-		}
-	}
+	// Also enqueue any MCPWebhookConfig that still lists this server in
+	// ReferencingWorkloads — handles ref-removal and server-deletion cases.
+	requests = append(requests, ctrlutil.FindStaleConfigRefs(ctx, r.Client,
+		&mcpv1alpha1.MCPWebhookConfigList{}, server.Namespace,
+		mcpv1beta1.WorkloadKindMCPServer, server.Name, seen)...)
 
 	return requests
 }

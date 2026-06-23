@@ -11,9 +11,12 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/dump"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	mcpv1beta1 "github.com/stacklok/toolhive/cmd/thv-operator/api/v1beta1"
 )
@@ -144,6 +147,63 @@ func FindWorkloadRefsFromMCPServers(
 	}
 	SortWorkloadRefs(refs)
 	return refs, nil
+}
+
+// ReferencingWorkloadLister is implemented by the config-CRD types so
+// FindStaleConfigRefs can read Status.ReferencingWorkloads without knowing the
+// concrete type (the v1alpha1 MCPWebhookConfig included, via its v1beta1 status).
+type ReferencingWorkloadLister interface {
+	client.Object
+	GetReferencingWorkloads() []mcpv1beta1.WorkloadReference
+}
+
+// FindStaleConfigRefs lists every config of list's type in namespace and returns
+// reconcile.Requests for those that still record the given workload (by kind and
+// name) in Status.ReferencingWorkloads but are not already in seen.
+//
+// Config-CRD watch handlers use it to enqueue a previously-referencing config
+// when a workload drops its reference or is deleted, so that config prunes the
+// now-stale entry; the current ref is enqueued separately by the caller (and
+// recorded in seen). On a List error it logs and returns nil — a no-op append
+// for callers, matching the prior inline behavior.
+func FindStaleConfigRefs(
+	ctx context.Context,
+	c client.Reader,
+	list client.ObjectList,
+	namespace, workloadKind, workloadName string,
+	seen map[types.NamespacedName]struct{},
+) []reconcile.Request {
+	if err := c.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list configs for workload watch",
+			"workloadKind", workloadKind, "workloadName", workloadName)
+		return nil
+	}
+
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "Failed to extract config list items for workload watch",
+			"workloadKind", workloadKind, "workloadName", workloadName)
+		return nil
+	}
+
+	var requests []reconcile.Request
+	for _, item := range items {
+		cfg, ok := item.(ReferencingWorkloadLister)
+		if !ok {
+			continue
+		}
+		nn := types.NamespacedName{Name: cfg.GetName(), Namespace: cfg.GetNamespace()}
+		if _, already := seen[nn]; already {
+			continue
+		}
+		for _, ref := range cfg.GetReferencingWorkloads() {
+			if ref.Kind == workloadKind && ref.Name == workloadName {
+				requests = append(requests, reconcile.Request{NamespacedName: nn})
+				break
+			}
+		}
+	}
+	return requests
 }
 
 // GetToolConfigForMCPRemoteProxy fetches MCPToolConfig referenced by MCPRemoteProxy
